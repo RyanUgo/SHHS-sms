@@ -15,7 +15,17 @@ async function sbFetch(path, method="GET", body=null, prefer="return=representat
   return t ? JSON.parse(t) : [];
 }
 const db = {
-  select: (table, query="") => sbFetch(query?`${table}?${query}`:table),
+  // Supabase returns at most 1000 rows per request, so read in pages until everything is loaded
+  select: async (table, query="") => {
+    const PAGE=1000, all=[];
+    for(let off=0; off<200000; off+=PAGE){
+      const rows=await sbFetch(`${table}?${query?query+"&":""}limit=${PAGE}&offset=${off}`);
+      if(!Array.isArray(rows)) return rows;
+      all.push(...rows);
+      if(rows.length<PAGE) break;
+    }
+    return all;
+  },
   insert: (table, data) => sbFetch(table,"POST",data),
   update: (table, match, data) => sbFetch(`${table}?${match}`,"PATCH",data),
   // upsert with explicit on_conflict columns per table
@@ -169,8 +179,8 @@ export default function App(){
     try{
       const [students,staff,terms,scores,attendance,assignments,codingScores,ratings]=await Promise.all([
         db.select("students","order=id"),db.select("staff","order=name"),db.select("terms","order=session,term"),
-        db.select("scores","order=student_id"),db.select("attendance","order=student_id"),
-        db.select("assignments","order=created_at.desc"),db.select("coding_scores","order=student_id"),
+        db.select("scores","order=student_id,term_id,subject"),db.select("attendance","order=student_id,term_id"),
+        db.select("assignments","order=created_at.desc"),db.select("coding_scores","order=student_id,term_id"),
         db.select("teacher_ratings","order=created_at.desc"),
       ]);
       setData({students,staff,terms,scores,attendance,assignments,codingScores,ratings});
@@ -540,12 +550,16 @@ function ScoresPage({user,data,activeTerm,toast,isAdmin,reload}){
     if(!selectedSubject||!selectedTerm||!selectedClass) return;
     setSaving(true);
     try{
+      const failed=[];
       for(const stu of classStudents){
         const s=localScores[stu.id]||{};
-        if(s.cat1===""&&s.cat2===""&&s.exam===""&&s.ba===""&&s.cat1_ba===""&&s.cat2_ba==="") continue;
-        await saveScoreRow(stu.id,selectedSubject,s);
+        const isEmpty=v=>v===""||v===undefined||v===null;
+        if(["cat1","cat2","exam","ba","cat1_ba","cat2_ba"].every(f=>isEmpty(s[f]))) continue;
+        try{ await saveScoreRow(stu.id,selectedSubject,s); }catch(err){ failed.push(stu.name+" ("+stu.id+")"); }
       }
-      await reload();setSaved(true);toast("All scores saved for "+selectedSubject+"!");
+      await reload();
+      if(failed.length){ toast("Not saved: "+failed.join(", ")+". Please try Save All again.","error"); }
+      else { setSaved(true);toast("All scores saved for "+selectedSubject+"!"); }
     }catch(e){toast("Save failed: "+e.message,"error");}
     setSaving(false);
   };
