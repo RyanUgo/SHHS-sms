@@ -132,6 +132,30 @@ function Btn({onClick,children,color="#3b82f6",style,disabled}){
 function IconBtn({onClick,children,danger,title}){
   return(<button onClick={onClick} title={title} style={{background:danger?"#fee2e2":"#f1f5f9",border:"none",padding:"4px 8px",borderRadius:6,cursor:"pointer",fontSize:14}}>{children}</button>);
 }
+// Resize + centre-crop an uploaded picture to a small square JPEG (data URL) so it is cheap to store and load
+function resizeImage(file,size=220){
+  return new Promise((resolve,reject)=>{
+    if(!file||!file.type.startsWith("image/")) return reject(new Error("Please choose an image file (JPG or PNG)."));
+    const url=URL.createObjectURL(file); const img=new Image();
+    img.onload=()=>{
+      try{
+        const side=Math.min(img.width,img.height);
+        const c=document.createElement("canvas"); c.width=size; c.height=size;
+        const ctx=c.getContext("2d"); ctx.fillStyle="#fff"; ctx.fillRect(0,0,size,size);
+        ctx.drawImage(img,(img.width-side)/2,(img.height-side)/3,side,side,0,0,size,size); // crop biased to the top so faces are kept
+        URL.revokeObjectURL(url); resolve(c.toDataURL("image/jpeg",0.82));
+      }catch(e){reject(e);}
+    };
+    img.onerror=()=>{URL.revokeObjectURL(url);reject(new Error("Could not read that image."));};
+    img.src=url;
+  });
+}
+function StudentPhoto({student,size=44,radius="50%"}){
+  const initial=(student?.name||"?").trim().charAt(0).toUpperCase();
+  if(student?.photo) return <img src={student.photo} alt={student.name} style={{width:size,height:size,borderRadius:radius,objectFit:"cover",border:"2px solid #e2e8f0",flexShrink:0}}/>;
+  return <div style={{width:size,height:size,borderRadius:radius,background:"#6366f1",color:"white",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:"bold",fontSize:Math.round(size*0.42),flexShrink:0}}>{initial}</div>;
+}
+
 function InfoRow({label,value}){
   return(<div style={{padding:"7px 0",borderBottom:"1px solid #f1f5f9",display:"flex",justifyContent:"space-between",gap:8}}><span style={{fontSize:12,color:"#64748b"}}>{label}</span><span style={{fontSize:13,color:"#1e293b",fontWeight:"500",textAlign:"right"}}>{value||"—"}</span></div>);
 }
@@ -397,6 +421,23 @@ function StudentsPage({user,data,toast,isAdmin,reload}){
     if(!window.confirm("Delete?")) return;
     try{await db.delete("students","id=eq."+id);await reload();toast("Deleted.");}catch(e){toast("Error.","error");}
   };
+  const [photoBusy,setPhotoBusy]=useState("");
+  const savePhoto=async(stu,file)=>{
+    if(!file) return;
+    setPhotoBusy(stu.id);
+    try{
+      const dataUrl=await resizeImage(file);
+      await db.update("students","id=eq."+stu.id,{photo:dataUrl});
+      await reload();toast("Photo saved for "+stu.name+".");
+    }catch(e){
+      toast(/photo/i.test(e.message)?"The photo column is missing in the database. Run the one-line SQL I gave you in Supabase, then try again.":"Photo not saved: "+e.message,"error");
+    }
+    setPhotoBusy("");
+  };
+  const removePhoto=async(stu)=>{
+    if(!window.confirm("Remove the photo of "+stu.name+"?")) return;
+    try{await db.update("students","id=eq."+stu.id,{photo:null});await reload();toast("Photo removed.");}catch(e){toast("Error: "+e.message,"error");}
+  };
   return(
     <div>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
@@ -424,8 +465,17 @@ function StudentsPage({user,data,toast,isAdmin,reload}){
       <Card style={{padding:0,overflow:"hidden"}}>
         <div style={{padding:"10px 14px",background:"#f8fafc",borderBottom:"1px solid #e2e8f0",fontSize:13,color:"#64748b"}}>{filtered.length} students</div>
         <table style={{width:"100%",borderCollapse:"collapse"}}>
-          <thead><tr style={{background:"#f8fafc"}}>{["ID","Name","Class","DOB","Parent PIN","Student PIN",...(isAdmin?["Actions"]:[])].map(h=><th key={h} style={thStyle}>{h}</th>)}</tr></thead>
+          <thead><tr style={{background:"#f8fafc"}}>{["Photo","ID","Name","Class","DOB","Parent PIN","Student PIN",...(isAdmin?["Actions"]:[])].map(h=><th key={h} style={thStyle}>{h}</th>)}</tr></thead>
           <tbody>{filtered.map((s,i)=>(<tr key={s.id} style={{borderTop:"1px solid #f1f5f9",background:i%2?"#fafafa":"white"}}>
+            <td style={tdStyle}><div style={{display:"flex",alignItems:"center",gap:6}}>
+              <StudentPhoto student={s} size={38}/>
+              {isAdmin&&<>
+                <label title="Upload photo from this device" style={{cursor:photoBusy===s.id?"wait":"pointer",fontSize:15}}>{photoBusy===s.id?"⏳":"📷"}
+                  <input type="file" accept="image/*" style={{display:"none"}} disabled={photoBusy===s.id} onChange={e=>{savePhoto(s,e.target.files&&e.target.files[0]);e.target.value="";}}/>
+                </label>
+                {s.photo&&<span title="Remove photo" onClick={()=>removePhoto(s)} style={{cursor:"pointer",fontSize:12,color:"#ef4444"}}>✖</span>}
+              </>}
+            </div></td>
             <td style={tdStyle}><span style={{fontFamily:"monospace",background:"#f1f5f9",padding:"2px 6px",borderRadius:4,fontSize:12}}>{s.id}</span></td>
             <td style={{...tdStyle,fontWeight:"500"}}>{s.name}</td>
             <td style={tdStyle}><ClassBadge cls={s.class}/></td>
@@ -851,9 +901,12 @@ function ReportCard({student,term,scores,gpa,classGPA,comment,formTeacher,att,pr
           <p style={{color:"#64748b",margin:0,fontSize:12}}>Official Academic Report Card</p>
           <p style={{color:"#c9a84c",margin:"6px 0 0",fontWeight:"bold",fontSize:13}}>{term?.label} — {isCAT1?"CAT 1 Assessment":isCAT2?"CAT 2 Assessment":"Full Term Report"}</p>
         </div>
-        <div style={{padding:"14px 26px",borderBottom:"1px solid #e2e8f0",display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10,background:"#fafafa"}}>
-          <InfoRow label="Student Name" value={student.name}/><InfoRow label="Admission No." value={student.id}/><InfoRow label="Class" value={termClass(student,term)}/>
-          <InfoRow label="Date of Birth" value={student.dob||"—"}/><InfoRow label="Days Present" value={att.present||"—"}/><InfoRow label="Days Absent" value={att.present!=null&&att.total?att.total-att.present:"—"}/>
+        <div style={{padding:"14px 26px",borderBottom:"1px solid #e2e8f0",display:"flex",alignItems:"center",gap:18,background:"#fafafa"}}>
+          <div style={{flex:1,display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10}}>
+            <InfoRow label="Student Name" value={student.name}/><InfoRow label="Admission No." value={student.id}/><InfoRow label="Class" value={termClass(student,term)}/>
+            <InfoRow label="Date of Birth" value={student.dob||"—"}/><InfoRow label="Days Present" value={att.present||"—"}/><InfoRow label="Days Absent" value={att.present!=null&&att.total?att.total-att.present:"—"}/>
+          </div>
+          {student.photo&&<img src={student.photo} alt={student.name} style={{width:92,height:92,objectFit:"cover",borderRadius:8,border:"2px solid #c9a84c",flexShrink:0}}/>}
         </div>
         <div style={{overflowX:"auto"}}>
           <table style={{width:"100%",borderCollapse:"collapse"}}>
@@ -1278,9 +1331,36 @@ function StaffPage({data,toast,reload}){
     setSaving(false);
   };
   const handleDelete=async(id)=>{if(!window.confirm("Remove?")) return;try{await db.delete("staff","id=eq."+id);await reload();toast("Removed.");}catch(e){toast("Error.","error");}};
+  // Admin: edit a staff member's name, username and password
+  const [edit,setEdit]=useState(null); // {id,name,username,password}
+  const [showPw,setShowPw]=useState(false);
+  const handleEditSave=async()=>{
+    const name=(edit.name||"").trim(), username=(edit.username||"").trim(), password=(edit.password||"").trim();
+    if(!name||!username) return toast("Name and username cannot be empty.","error");
+    if(password.length<4) return toast("Password must be at least 4 characters.","error");
+    if(staff.some(x=>x.id!==edit.id&&(x.username||"").toLowerCase()===username.toLowerCase())) return toast("That username is already used by another staff member.","error");
+    setSaving(true);
+    try{await db.update("staff","id=eq."+edit.id,{name,username,password});await reload();toast("Login details updated.");setEdit(null);}
+    catch(e){toast("Error: "+e.message,"error");}
+    setSaving(false);
+  };
   return(
     <div>
       <div style={{display:"flex",justifyContent:"flex-end",marginBottom:12}}><GoldButton onClick={()=>setShowAdd(!showAdd)}>+ Add Staff</GoldButton></div>
+      {edit&&<Card style={{marginBottom:12,border:"1px solid #c9a84c"}}>
+        <h4 style={{margin:"0 0 12px"}}>Edit login details</h4>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:12}}>
+          <Input label="Full Name" value={edit.name} onChange={v=>setEdit({...edit,name:v})}/>
+          <Input label="Username" value={edit.username} onChange={v=>setEdit({...edit,username:v})}/>
+          <Input label="Password" value={edit.password} onChange={v=>setEdit({...edit,password:v})} type={showPw?"text":"password"}/>
+        </div>
+        <label style={{display:"flex",alignItems:"center",gap:6,fontSize:12,color:"#64748b",marginTop:8}}><input type="checkbox" checked={showPw} onChange={e=>setShowPw(e.target.checked)}/> Show password</label>
+        <p style={{fontSize:12,color:"#94a3b8",margin:"8px 0 0"}}>The staff member must use the new username and password the next time they log in.</p>
+        <div style={{display:"flex",gap:10,marginTop:10}}>
+          <GoldButton onClick={handleEditSave} disabled={saving}>{saving?"Saving...":"Save changes"}</GoldButton>
+          <button onClick={()=>setEdit(null)} style={{padding:"10px 18px",borderRadius:8,border:"1px solid #e2e8f0",background:"white",cursor:"pointer"}}>Cancel</button>
+        </div>
+      </Card>}
       {showAdd&&<Card style={{marginBottom:12}}>
         <h4 style={{margin:"0 0 12px"}}>Add Staff</h4>
         <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
@@ -1301,7 +1381,7 @@ function StaffPage({data,toast,reload}){
             <td style={{...tdStyle,fontWeight:"500"}}>{s.name}</td>
             <td style={{...tdStyle,fontFamily:"monospace",fontSize:12}}>{s.username}</td>
             <td style={tdStyle}><span style={{background:s.role==="admin"?"#fef3c7":"#e0f2fe",color:s.role==="admin"?"#92400e":"#0369a1",padding:"2px 8px",borderRadius:20,fontSize:12}}>{s.role}</span></td>
-            <td style={tdStyle}><IconBtn onClick={()=>handleDelete(s.id)} danger>🗑️</IconBtn></td>
+            <td style={tdStyle}><div style={{display:"flex",gap:6}}><IconBtn onClick={()=>{setEdit({id:s.id,name:s.name,username:s.username,password:s.password||""});setShowPw(false);window.scrollTo&&window.scrollTo({top:0,behavior:"smooth"});}}>✏️</IconBtn><IconBtn onClick={()=>handleDelete(s.id)} danger>🗑️</IconBtn></div></td>
           </tr>))}</tbody>
         </table>
       </Card>
@@ -1484,7 +1564,7 @@ function StudentPortal({user,data,activeTerm,onLogout,toast,notify,reload}){
     switch(page){
       case "dashboard": return(
         <div>
-          <div style={{marginBottom:16}}><h3 style={{margin:0}}>Welcome, {student.name.split(" ")[0]}! 👋</h3><p style={{color:"#64748b",margin:"3px 0 0",fontSize:14}}>{student.class} · {activeTerm?.label}</p></div>
+          <div style={{marginBottom:16,display:"flex",alignItems:"center",gap:12}}><StudentPhoto student={student} size={56}/><div><h3 style={{margin:0}}>Welcome, {student.name.split(" ")[0]}! 👋</h3><p style={{color:"#64748b",margin:"3px 0 0",fontSize:14}}>{student.class} · {activeTerm?.label}</p></div></div>
           <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:12,marginBottom:16}}>
             <StatCard label={gpaLabel} value={gpaSheet?gpa:"—"} icon="📊" color="#6366f1"/>
             <StatCard label="Subjects" value={termScores.length} icon="📖" color="#3b82f6"/>
