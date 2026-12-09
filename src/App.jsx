@@ -65,16 +65,18 @@ const COMMENT_DB = [
   {min:0.0,max:0.99,form:"Needs improvement. A more focused approach is advised.",head:"Needs significant improvement. Increased effort is advised."},
 ];
 const CODING_REMARKS = {1:"Needs Significant Improvement",2:"Below Expectation",3:"Meets Expectation",4:"Exceeds Expectation",5:"Outstanding"};
-const JSS_SUBJECTS = ["CRK","CCA","English (Grammar/Speech Work)","English (Literature)","English (Vocabulary)","English (Comprehension/Creative Writing)","Mathematics (Algebra)","Mathematics (Geometry)","Agric Science","ICT","Basic Tech","Basic Science","National Value","History","Home Economics","PHE","Business Studies","French"];
-const SS_SCIENCE_SUBJECTS = ["English Language","Mathematics","Physics","Chemistry","Biology","Further Mathematics","Technical Drawing","Agricultural Science","Computer Science","Economics","Geography","CRK","French","PHE"];
-const SS_ART_SUBJECTS = ["English Language","Mathematics","Literature in English","Government","Economics","CRK","History","Geography","French","Yoruba","Fine Arts","Music","Commerce","Accounting","PHE"];
-const SS_COMBINED_SUBJECTS = [...new Set([...SS_SCIENCE_SUBJECTS,...SS_ART_SUBJECTS])];
-const CLASS_SUBJECTS = {JSS1:JSS_SUBJECTS,"SS1":SS_COMBINED_SUBJECTS,JSS2:JSS_SUBJECTS,JSS3:JSS_SUBJECTS,"SS1 Science":SS_SCIENCE_SUBJECTS,"SS1 Art":SS_ART_SUBJECTS,"SS2 Science":SS_SCIENCE_SUBJECTS,"SS2 Art":SS_ART_SUBJECTS};
+const JSS_SUBJECTS = ["Mathematics (Algebra)","Mathematics (Geometry)","English Language (Grammar/Speech work)","English Language (Vocabulary)","English Language (Literature)","English Language (Comprehension/Creative Writing)","CRS","PHE","History","Citizenship Studies","Business Studies","Pre Vocational Studies","Intermediate Science","Digital Technologies","French","Music","C.C.A"];
+const JSS3_SUBJECTS = ["Mathematics","English Language (Grammar/Speech work)","English Language (Vocabulary)","English Language (Literature)","English Language (Comprehension/Creative Writing)","CRS","PHE","History","Citizenship Studies","Business Studies","Pre Vocational Studies","Intermediate Science","Digital Technologies","French","Music","C.C.A"];
+const SS_CORE = ["Mathematics","English Language (Grammar)","English Language (Continuous Writing)","English Language (Vocabulary)","Digital Technologies","Livestock Farming","Citizenship"];
+const SS_SCIENCE_SUBJECTS = [...SS_CORE,"Physics","Chemistry","Biology","Further Mathematics","Geography"];
+const SS_ART_SUBJECTS = [...SS_CORE,"Accounting","Economics","Government","CRS","Literature in English"];
+const SS_COMBINED_SUBJECTS = [...new Set([...SS_SCIENCE_SUBJECTS,...SS_ART_SUBJECTS])]; // SS1 Term 1 (merged Science + Art)
+const CLASS_SUBJECTS = {JSS1:JSS_SUBJECTS,"SS1":SS_COMBINED_SUBJECTS,JSS2:JSS_SUBJECTS,JSS3:JSS3_SUBJECTS,"SS1 Science":SS_SCIENCE_SUBJECTS,"SS1 Art":SS_ART_SUBJECTS,"SS2 Science":SS_SCIENCE_SUBJECTS,"SS2 Art":SS_ART_SUBJECTS};
 // SS1 students stay under "SS1" for Term 1 even after being split into Science/Art
 const termClass=(stu,term)=>(term&&term.term===1&&/^SS1 /.test(stu?.class||""))?"SS1":stu?.class;
 const ALL_CLASSES = ["JSS1","JSS2","JSS3","SS1","SS1 Science","SS1 Art","SS2 Science","SS2 Art"];
 const MATH_SUBJECTS = ["Mathematics (Algebra)","Mathematics (Geometry)","Mathematics"];
-const ENGLISH_SUBJECTS = ["English (Grammar/Speech Work)","English (Literature)","English (Vocabulary)","English (Comprehension/Creative Writing)","English Language"];
+const ENGLISH_SUBJECTS = ["English Language (Grammar/Speech work)","English Language (Vocabulary)","English Language (Literature)","English Language (Comprehension/Creative Writing)","English Language (Grammar)","English Language (Continuous Writing)","English (Grammar/Speech Work)","English (Literature)","English (Vocabulary)","English (Comprehension/Creative Writing)","English Language"];
 
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
 // Threshold-based (no gaps for decimal scores like 69.5 or 90.5); GRADE_SCALE is sorted high to low
@@ -156,6 +158,20 @@ function StudentPhoto({student,size=44,radius="50%"}){
   return <div style={{width:size,height:size,borderRadius:radius,background:"#6366f1",color:"white",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:"bold",fontSize:Math.round(size*0.42),flexShrink:0}}>{initial}</div>;
 }
 
+// ─── CLASS SUBJECTS + TEACHER ASSIGNMENTS (stored in the database, table class_subjects) ───
+const lsSubjects=cls=>{try{const v=localStorage.getItem("shhs_custom_subjects_"+cls);return v?JSON.parse(v):null;}catch{return null;}};
+// subjects of a class: database first, then this device's old list, then the built-in defaults
+const classSubjectList=(data,cls)=>{ if(!cls) return []; const r=data?.classSubjects?.[cls]; if(r&&Array.isArray(r.subjects)) return r.subjects; return lsSubjects(cls)||CLASS_SUBJECTS[cls]||[]; };
+// {subject: teacherId} for a class (falls back to the teachers' old subject lists until the class is saved once)
+const classAssignments=(data,cls)=>{
+  const r=data?.classSubjects?.[cls]; if(r&&r.assignments&&typeof r.assignments==="object") return r.assignments;
+  const out={}; const teachers=(data?.staff||[]).filter(x=>x.role==="teacher");
+  classSubjectList(data,cls).forEach(sub=>{const t=teachers.find(t=>t.subjects?.includes(sub)); if(t) out[sub]=t.id;});
+  return out;
+};
+const canTeach=(data,user,cls,sub)=>user?.role==="admin"||classAssignments(data,cls)[sub]===user?.id;
+const teacherClasses=(data,user)=>user?.role==="admin"?ALL_CLASSES:ALL_CLASSES.filter(cls=>classSubjectList(data,cls).some(sub=>canTeach(data,user,cls,sub)));
+
 function InfoRow({label,value}){
   return(<div style={{padding:"7px 0",borderBottom:"1px solid #f1f5f9",display:"flex",justifyContent:"space-between",gap:8}}><span style={{fontSize:12,color:"#64748b"}}>{label}</span><span style={{fontSize:13,color:"#1e293b",fontWeight:"500",textAlign:"right"}}>{value||"—"}</span></div>);
 }
@@ -195,19 +211,22 @@ export default function App(){
   const [user,setUser]=useState(null);
   const [page,setPage]=useState("dashboard");
   const [notify,setNotify]=useState(null);
-  const [data,setData]=useState({students:[],staff:[],terms:[],scores:[],attendance:[],assignments:[],codingScores:[],ratings:[]});
+  const [data,setData]=useState({students:[],staff:[],terms:[],scores:[],attendance:[],assignments:[],codingScores:[],ratings:[],classSubjects:{},classSubjectsMissing:false});
   const [loading,setLoading]=useState(false);
   const toast=(msg,type="success")=>{setNotify({msg,type});setTimeout(()=>setNotify(null),3500);};
   const loadAll=useCallback(async()=>{
     setLoading(true);
     try{
+      let csRows=[],csMissing=false;
+      try{csRows=await db.select("class_subjects");}catch(e){csMissing=true;}
+      const classSubjects={}; (csRows||[]).forEach(r=>{classSubjects[r.class]={subjects:r.subjects,assignments:r.assignments};});
       const [students,staff,terms,scores,attendance,assignments,codingScores,ratings]=await Promise.all([
         db.select("students","order=id"),db.select("staff","order=name"),db.select("terms","order=session,term"),
         db.select("scores","order=student_id,term_id,subject"),db.select("attendance","order=student_id,term_id"),
         db.select("assignments","order=created_at.desc"),db.select("coding_scores","order=student_id,term_id"),
         db.select("teacher_ratings","order=created_at.desc"),
       ]);
-      setData({students,staff,terms,scores,attendance,assignments,codingScores,ratings});
+      setData({students,staff,terms,scores,attendance,assignments,codingScores,ratings,classSubjects,classSubjectsMissing:csMissing});
     }catch(e){toast("Failed to load: "+e.message,"error");}
     setLoading(false);
   },[]);
@@ -374,7 +393,7 @@ function Dashboard({user,data,activeTerm,isAdmin}){
     <div>
       <div style={{marginBottom:18}}><h3 style={{margin:0,color:"#1e293b"}}>Welcome, {user.name.split(" ")[0]}! 👋</h3><p style={{color:"#64748b",margin:"4px 0 0",fontSize:14}}>{activeTerm?.label}</p></div>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:12,marginBottom:18}}>
-        <StatCard label={isAdmin?"Total Students":"My Students"} value={isAdmin?students.length:students.filter(s=>(user.classes||[]).includes(s.class)).length} icon="👨‍🎓" color="#3b82f6"/>
+        <StatCard label={isAdmin?"Total Students":"My Students"} value={isAdmin?students.length:students.filter(s=>teacherClasses(data,user).includes(s.class)).length} icon="👨‍🎓" color="#3b82f6"/>
         {isAdmin&&<StatCard label="Staff" value={staff.filter(s=>s.role==="teacher").length} icon="👨‍🏫" color="#8b5cf6"/>}
         <StatCard label="Results Entered" value={uniqueWithScores} icon="📝" color="#10b981"/>
         <StatCard label="Assignments" value={myAssignments.length} icon="📚" color="#f59e0b"/>
@@ -404,8 +423,7 @@ function StudentsPage({user,data,toast,isAdmin,reload}){
   const [showAdd,setShowAdd]=useState(false); const [editing,setEditing]=useState(null);
   const [form,setForm]=useState({id:"",name:"",class:"JSS1",dob:"",parent_pin:"",student_pin:""});
   const [saving,setSaving]=useState(false);
-  const getClsSubjectsS=(cls)=>{try{const s=localStorage.getItem("shhs_custom_subjects_"+cls);return s?JSON.parse(s):(CLASS_SUBJECTS[cls]||[]);}catch{return CLASS_SUBJECTS[cls]||[];}};
-  const myClasses=isAdmin?ALL_CLASSES:ALL_CLASSES.filter(cls=>getClsSubjectsS(cls).some(sub=>user.subjects?.includes(sub)));
+  const myClasses=isAdmin?ALL_CLASSES:teacherClasses(data,user);
   const filtered=students.filter(s=>(classFilter==="All"||s.class===classFilter)&&myClasses.includes(s.class)&&(s.name.toLowerCase().includes(filter.toLowerCase())||s.id.toLowerCase().includes(filter.toLowerCase())));
   const handleSave=async()=>{
     if(!form.id||!form.name) return toast("ID and name required.","error");
@@ -506,16 +524,10 @@ function ScoresPage({user,data,activeTerm,toast,isAdmin,reload}){
   const [saving,setSaving]=useState(false);
   const [saved,setSaved]=useState(false);
 
-  const getCustomSubjects=(cls)=>{
-    if(!cls) return [];
-    try{const s=localStorage.getItem("shhs_custom_subjects_"+cls);return s?JSON.parse(s):(CLASS_SUBJECTS[cls]||[]);}
-    catch{return CLASS_SUBJECTS[cls]||[];}
-  };
-  const allowedClasses=isAdmin?ALL_CLASSES:ALL_CLASSES.filter(cls=>
-    getCustomSubjects(cls).some(sub=>user.subjects?.includes(sub))
-  );
+  const getCustomSubjects=(cls)=>classSubjectList(data,cls);
+  const allowedClasses=isAdmin?ALL_CLASSES:teacherClasses(data,user);
   const allSubjects=getCustomSubjects(selectedClass);
-  const subjects=isAdmin?allSubjects:allSubjects.filter(sub=>user.subjects?.includes(sub));
+  const subjects=isAdmin?allSubjects:allSubjects.filter(sub=>canTeach(data,user,selectedClass,sub));
   const classStudents=students.filter(s=>termClass(s,terms.find(t=>t.id===selectedTerm))===selectedClass);
   const fieldMax={cat1:15,cat2:15,exam:60,ba:10,cat1_ba:2.5,cat2_ba:2.5};
   const sheetFields={cat1:["cat1","cat1_ba"],cat2:["cat2","cat2_ba"],exam:["cat1","cat2","exam","ba"]};
@@ -533,7 +545,7 @@ function ScoresPage({user,data,activeTerm,toast,isAdmin,reload}){
   useEffect(()=>{
     if(mode==="by-student"&&selectedStudent&&selectedTerm&&selectedClass){
       const allSubs=getCustomSubjects(selectedClass);
-      const filteredSubs=isAdmin?allSubs:allSubs.filter(sub=>user.subjects?.includes(sub));
+      const filteredSubs=isAdmin?allSubs:allSubs.filter(sub=>canTeach(data,user,selectedClass,sub));
       const existing=scores.filter(s=>s.term_id===selectedTerm&&s.student_id===selectedStudent);
       const init={};
       filteredSubs.forEach(sub=>{
@@ -584,7 +596,7 @@ function ScoresPage({user,data,activeTerm,toast,isAdmin,reload}){
     setSaving(true);
     try{
       const allSubs=getCustomSubjects(selectedClass);
-      const filteredSubs=isAdmin?allSubs:allSubs.filter(sub=>user.subjects?.includes(sub));
+      const filteredSubs=isAdmin?allSubs:allSubs.filter(sub=>canTeach(data,user,selectedClass,sub));
       for(const sub of filteredSubs){
         const s=localScores[sub]||{};
         if(s.cat1===""&&s.cat2===""&&s.exam===""&&s.ba===""&&s.cat1_ba===""&&s.cat2_ba==="") continue;
@@ -819,7 +831,7 @@ function buildReport(data,selectedStudent,selectedTerm,reportType){
       if(gpaN>=2.5){promotionStatus=(avgM!==null&&avgM<40&&avgE!==null&&avgE<40)?"TRIAL":"PROMOTED";}
       else{promotionStatus="NOT_PROMOTED";}
     }
-    return {student,term,scores:withPos,gpa,classGPA,comment,formTeacher,att,promotionStatus,codingScore,prevTermScores,reportType,staff};
+    return {student,term,scores:withPos,gpa,classGPA,comment,formTeacher,att,promotionStatus,codingScore,prevTermScores,reportType,staff,classAssign:classAssignments(data,termClass(student,term))};
 }
 
 function ReportsPage({data}){
@@ -828,11 +840,6 @@ function ReportsPage({data}){
   const [selectedClass,setSelectedClass]=useState(""); const [selectedStudent,setSelectedStudent]=useState("");
   const [reportType,setReportType]=useState("exam"); const [report,setReport]=useState(null);
   const classStudents=students.filter(s=>termClass(s,terms.find(t=>t.id===selectedTerm))===selectedClass);
-  const getCustomSubjects=(cls)=>{
-    try{const s=localStorage.getItem("shhs_custom_subjects_"+cls);return s?JSON.parse(s):(CLASS_SUBJECTS[cls]||[]);}
-    catch{return CLASS_SUBJECTS[cls]||[];}
-  };
-
   const generate=()=>{const r=buildReport(data,selectedStudent,selectedTerm,reportType);if(r) setReport(r);};
   if(report) return <ReportCard {...report} onBack={()=>setReport(null)}/>;
   return(
@@ -866,13 +873,13 @@ function ReportsPage({data}){
   );
 }
 
-function ReportCard({student,term,scores,gpa,classGPA,comment,formTeacher,att,promotionStatus,codingScore,prevTermScores,reportType,onBack,staff}){
+function ReportCard({student,term,scores,gpa,classGPA,comment,formTeacher,att,promotionStatus,codingScore,prevTermScores,reportType,onBack,staff,classAssign}){
   const isCAT1=reportType==="cat1"; const isCAT2=reportType==="cat2"; const isFull=reportType==="exam";
   const isTerm3=term?.term===3;
   const gradeKey=[{g:"A+",r:"91-100",p:"5.0",d:"Distinction"},{g:"A",r:"80-90",p:"5.0",d:"Excellent"},{g:"B",r:"70-79",p:"4.0",d:"Very Good"},{g:"C",r:"60-69",p:"3.0",d:"Good"},{g:"D",r:"50-59",p:"2.0",d:"Average"},{g:"E",r:"40-49",p:"1.0",d:"Fair"},{g:"F",r:"0-39",p:"0.0",d:"Poor"}];
   const getSub=(sub,ts)=>ts?.find(s=>s.subject===sub)?.total||"—";
   const getSubjectTeacher=(subject)=>{
-    const teacher=staff?.find(s=>s.role==="teacher"&&s.subjects?.includes(subject));
+    const teacher=classAssign?staff?.find(s=>s.id===classAssign[subject]):staff?.find(s=>s.role==="teacher"&&s.subjects?.includes(subject));
     if(!teacher) return "—";
     const parts=teacher.name.replace(/^(Mr\.|Mrs\.|Ms\.|Dr\.|Monsieur)\s*/i,"").split(" ");
     return parts[parts.length-1]||teacher.name;
@@ -1176,8 +1183,7 @@ function PerformancePage({user,data,isAdmin}){
   const {students,scores,terms}=data;
   const [selectedTerm,setSelectedTerm]=useState(data.terms.find(t=>t.active)?.id||"");
   const [selectedClass,setSelectedClass]=useState("");
-  const getClsSubjectsP=(cls)=>{try{const s=localStorage.getItem("shhs_custom_subjects_"+cls);return s?JSON.parse(s):(CLASS_SUBJECTS[cls]||[]);}catch{return CLASS_SUBJECTS[cls]||[];}};
-  const allowedClasses=isAdmin?ALL_CLASSES:ALL_CLASSES.filter(cls=>getClsSubjectsP(cls).some(sub=>user.subjects?.includes(sub)));
+  const allowedClasses=isAdmin?ALL_CLASSES:teacherClasses(data,user);
   const classStudents=students.filter(s=>termClass(s,terms.find(t=>t.id===selectedTerm))===selectedClass);
 
   const sortedStudents=classStudents.map(s=>{
@@ -1190,7 +1196,7 @@ function PerformancePage({user,data,isAdmin}){
   const maxBarWidth=420;
 
   // Subject average chart data
-  const getCustomSubjectsPerf=(cls)=>{try{const s=localStorage.getItem("shhs_custom_subjects_"+cls);return s?JSON.parse(s):(CLASS_SUBJECTS[cls]||[]);}catch{return CLASS_SUBJECTS[cls]||[];}};
+  const getCustomSubjectsPerf=(cls)=>classSubjectList(data,cls);
   const subjectAverages=(getCustomSubjectsPerf(selectedClass)).map(sub=>{
     const subScores=classStudents.map(s=>scores.find(r=>r.term_id===selectedTerm&&r.student_id===s.id&&r.subject===sub)?.total||null).filter(v=>v!==null);
     const avg=subScores.length?(subScores.reduce((a,b)=>a+b,0)/subScores.length):0;
@@ -1558,7 +1564,7 @@ function StudentPortal({user,data,activeTerm,onLogout,toast,notify,reload}){
   const getT1GPA=(subject)=>term1Scores.find(s=>s.subject===subject)?.gpa??null;
   const getT2GPA=(subject)=>term2Scores.find(s=>s.subject===subject)?.gpa??null;
   const codingScore=codingScores.find(c=>c.term_id===selectedTerm&&c.student_id===student.id);
-  const getStudentSubjects=(cls)=>{try{const s=localStorage.getItem("shhs_custom_subjects_"+cls);return s?JSON.parse(s):(CLASS_SUBJECTS[cls]||[]);}catch{return CLASS_SUBJECTS[cls]||[];}};
+  const getStudentSubjects=(cls)=>classSubjectList(data,cls);
   const navItems=[{id:"dashboard",label:"Dashboard",icon:"🏠"},{id:"eclassroom",label:"E-Classroom",icon:"📚"},{id:"subjects",label:"My Subjects",icon:"📖"},{id:"grading",label:"My Results",icon:"📊"},{id:"rate",label:"Rate My Teacher",icon:"⭐"}];
   const renderPage=()=>{
     switch(page){
@@ -1662,99 +1668,87 @@ function SubjectAssignmentPage({data,toast,reload}){
   const teachers=staff.filter(s=>s.role==="teacher");
   const [selectedClass,setSelectedClass]=useState("JSS1");
   const [assignments,setAssignments]=useState({});
-  const [subjectNames,setSubjectNames]=useState({});
+  const [localSubjects,setLocalSubjects]=useState([]);
+  const [renames,setRenames]=useState([]); // [{from,to}] applied to already-entered scores when you Save
+  const [dirty,setDirty]=useState(false);
+  const [setupNeeded,setSetupNeeded]=useState(false);
   const [saving,setSaving]=useState(false);
   const [editingSubject,setEditingSubject]=useState(null);
   const [editValue,setEditValue]=useState("");
   const [showAddSubject,setShowAddSubject]=useState(false);
   const [newSubject,setNewSubject]=useState("");
 
-  // Local editable subject list per class (stored in localStorage so it persists)
-  const storageKey="shhs_custom_subjects_"+selectedClass;
-  const getSubjects=()=>{
-    try{const s=localStorage.getItem(storageKey);return s?JSON.parse(s):(CLASS_SUBJECTS[selectedClass]||[]);}
-    catch{return CLASS_SUBJECTS[selectedClass]||[];}
-  };
-  const saveSubjects=(list)=>{
-    try{localStorage.setItem(storageKey,JSON.stringify(list));}catch{}
-  };
-  const [localSubjects,setLocalSubjects]=useState(getSubjects);
-
+  // Load the class from the database (falls back to this device's old list, then the built-in defaults)
   useEffect(()=>{
-    const subs=getSubjects();
-    setLocalSubjects(subs);
-    const init={};
-    subs.forEach(sub=>{
-      const teacher=teachers.find(t=>t.subjects?.includes(sub));
-      init[sub]=teacher?.id||"";
-    });
-    setAssignments(init);
-  },[selectedClass,staff]);
+    const subs=classSubjectList(data,selectedClass);
+    const eff=classAssignments(data,selectedClass);
+    const init={}; subs.forEach(sub=>{init[sub]=eff[sub]||"";});
+    setLocalSubjects(subs);setAssignments(init);setRenames([]);setDirty(false);
+  },[selectedClass,data.classSubjects,data.staff]);
 
-  const handleAssignChange=(subject,teacherId)=>{
-    setAssignments(prev=>({...prev,[subject]:teacherId}));
-  };
+  const handleAssignChange=(subject,teacherId)=>{setAssignments(prev=>({...prev,[subject]:teacherId}));setDirty(true);};
 
   // Rename a subject
   const handleRenameStart=(sub)=>{setEditingSubject(sub);setEditValue(sub);};
   const handleRenameConfirm=()=>{
-    if(!editValue.trim()||editValue===editingSubject){setEditingSubject(null);return;}
-    const updated=localSubjects.map(s=>s===editingSubject?editValue.trim():s);
-    setLocalSubjects(updated);saveSubjects(updated);
-    // Update assignments map key
-    setAssignments(prev=>{
-      const next={...prev};
-      next[editValue.trim()]=prev[editingSubject]||"";
-      delete next[editingSubject];
-      return next;
-    });
-    setEditingSubject(null);
-    toast("Subject renamed!");
+    const nv=editValue.trim();
+    if(!nv||nv===editingSubject){setEditingSubject(null);return;}
+    if(localSubjects.includes(nv)){toast("That subject name already exists in this class.","error");return;}
+    setLocalSubjects(localSubjects.map(x=>x===editingSubject?nv:x));
+    setAssignments(prev=>{const next={...prev};next[nv]=prev[editingSubject]||"";delete next[editingSubject];return next;});
+    setRenames(prev=>prev.some(r=>r.to===editingSubject)?prev.map(r=>r.to===editingSubject?{...r,to:nv}:r):[...prev,{from:editingSubject,to:nv}]);
+    setEditingSubject(null);setDirty(true);
+    toast("Renamed. Click Save Assignments to keep it.");
   };
 
   // Add a new subject
   const handleAddSubject=()=>{
-    if(!newSubject.trim()) return toast("Enter a subject name.","error");
-    if(localSubjects.includes(newSubject.trim())) return toast("Subject already exists.","error");
-    const updated=[...localSubjects,newSubject.trim()];
-    setLocalSubjects(updated);saveSubjects(updated);
-    setAssignments(prev=>({...prev,[newSubject.trim()]:""}));
-    setNewSubject("");setShowAddSubject(false);
-    toast("Subject added!");
+    const nv=newSubject.trim();
+    if(!nv) return toast("Enter a subject name.","error");
+    if(localSubjects.includes(nv)) return toast("Subject already exists.","error");
+    setLocalSubjects([...localSubjects,nv]);
+    setAssignments(prev=>({...prev,[nv]:""}));
+    setNewSubject("");setShowAddSubject(false);setDirty(true);
+    toast("Added. Click Save Assignments to keep it.");
   };
 
-  // Remove a subject
+  // Remove a subject (scores already entered for it are not deleted)
   const handleRemoveSubject=(sub)=>{
-    if(!window.confirm("Remove subject: "+sub+"?")) return;
-    const updated=localSubjects.filter(s=>s!==sub);
-    setLocalSubjects(updated);saveSubjects(updated);
+    if(!window.confirm("Remove subject: "+sub+" from "+selectedClass+"?")) return;
+    setLocalSubjects(localSubjects.filter(x=>x!==sub));
     setAssignments(prev=>{const next={...prev};delete next[sub];return next;});
-    toast("Subject removed.");
+    setDirty(true);
+    toast("Removed. Click Save Assignments to keep it.");
   };
 
   const handleSave=async()=>{
     setSaving(true);
     try{
-      const teacherSubjectMap={};
-      teachers.forEach(t=>{teacherSubjectMap[t.id]=[...new Set(t.subjects||[])];});
-      // Remove this class's subjects from all teachers
-      localSubjects.forEach(sub=>{
-        teachers.forEach(t=>{teacherSubjectMap[t.id]=teacherSubjectMap[t.id].filter(s=>s!==sub);});
-      });
-      // Assign new
-      localSubjects.forEach(sub=>{
-        const tid=assignments[sub];
-        if(tid&&teacherSubjectMap[tid]&&!teacherSubjectMap[tid].includes(sub)) teacherSubjectMap[tid].push(sub);
-      });
-      // Update classes list too
-      const teacherClassMap={};
-      teachers.forEach(t=>{teacherClassMap[t.id]=[...new Set(t.classes||[])];});
+      const clean={}; localSubjects.forEach(sub=>{if(assignments[sub]) clean[sub]=assignments[sub];});
+      // 1. keep scores already entered under a renamed subject (this class's students only)
+      const ids=data.students.filter(x=>x.class===selectedClass||(selectedClass==="SS1"&&/^SS1 /.test(x.class))).map(x=>x.id);
+      if(ids.length) for(const r of renames){
+        if(r.from!==r.to) await db.update("scores","subject=eq."+encodeURIComponent(r.from)+"&student_id=in.("+ids.map(encodeURIComponent).join(",")+")",{subject:r.to});
+      }
+      // 2. save this class's subject list and teacher assignments in the database
+      await db.upsert("class_subjects",{class:selectedClass,subjects:localSubjects,assignments:clean,updated_at:new Date().toISOString()},"class");
+      // 3. keep each teacher's own subject/class lists in step with the assignments of every class
+      const merged={...(data.classSubjects||{}),[selectedClass]:{subjects:localSubjects,assignments:clean}};
+      const nd={...data,classSubjects:merged};
       for(const t of teachers){
-        await db.update("staff","id=eq."+t.id,{subjects:teacherSubjectMap[t.id],classes:teacherClassMap[t.id]});
+        const subs=new Set(),cls=[];
+        ALL_CLASSES.forEach(c=>{const a=classAssignments(nd,c);const mine=classSubjectList(nd,c).filter(x=>a[x]===t.id);if(mine.length){cls.push(c);mine.forEach(x=>subs.add(x));}});
+        const subsArr=[...subs];
+        const same=(x,y)=>JSON.stringify([...(x||[])].sort())===JSON.stringify([...(y||[])].sort());
+        if(!same(t.subjects,subsArr)||!same(t.classes,cls)) await db.update("staff","id=eq."+t.id,{subjects:subsArr,classes:cls});
       }
       await reload();
-      toast("Assignments saved!");
-    }catch(e){toast("Error: "+e.message,"error");}
+      setSetupNeeded(false);
+      toast("Saved for "+selectedClass+". It stays after you log out.");
+    }catch(e){
+      if(/class_subjects|relation|schema cache|PGRST/i.test(e.message)){setSetupNeeded(true);toast("One-time database setup needed. See the box on this page.","error");}
+      else toast("Not saved: "+e.message,"error");
+    }
     setSaving(false);
   };
 
@@ -1770,10 +1764,23 @@ function SubjectAssignmentPage({data,toast,reload}){
         <GoldButton onClick={handleSave} disabled={saving}>{saving?"Saving...":"Save Assignments"}</GoldButton>
       </div>
 
+      {(data.classSubjectsMissing||setupNeeded)&&<div style={{background:"#fffbeb",border:"1px solid #f59e0b",borderRadius:10,padding:"12px 16px",marginBottom:14}}>
+        <div style={{fontWeight:"bold",color:"#92400e",fontSize:13,marginBottom:6}}>One-time setup: run this in Supabase (SQL Editor, then Run), then refresh this page. Without it, subjects and assignments cannot be saved.</div>
+        <pre style={{margin:0,whiteSpace:"pre-wrap",fontSize:12,background:"white",border:"1px solid #fde68a",borderRadius:8,padding:10,userSelect:"all"}}>{`create table if not exists class_subjects (
+  class text primary key,
+  subjects jsonb not null default '[]'::jsonb,
+  assignments jsonb not null default '{}'::jsonb,
+  updated_at timestamptz default now()
+);
+alter table class_subjects enable row level security;
+create policy "Allow all" on class_subjects for all using (true) with check (true);`}</pre>
+      </div>}
+      {dirty&&<div style={{background:"#eff6ff",border:"1px solid #93c5fd",borderRadius:10,padding:"10px 16px",marginBottom:14,fontSize:13,color:"#1e40af"}}>You have unsaved changes for {selectedClass}. Click <b>Save Assignments</b> to keep them.</div>}
+
       {/* Class tabs */}
       <div style={{display:"flex",gap:8,marginBottom:16,flexWrap:"wrap"}}>
         {ALL_CLASSES.map(c=>(
-          <button key={c} onClick={()=>setSelectedClass(c)} style={{padding:"8px 16px",borderRadius:20,cursor:"pointer",fontWeight:selectedClass===c?"bold":"normal",fontSize:13,background:selectedClass===c?"linear-gradient(135deg,#c9a84c,#e8c96e)":"white",color:selectedClass===c?"#1a2d40":"#64748b",border:selectedClass===c?"none":"1px solid #e2e8f0"}}>
+          <button key={c} onClick={()=>{if(dirty&&!window.confirm("You have unsaved changes for "+selectedClass+". Discard them?")) return;setSelectedClass(c);}} style={{padding:"8px 16px",borderRadius:20,cursor:"pointer",fontWeight:selectedClass===c?"bold":"normal",fontSize:13,background:selectedClass===c?"linear-gradient(135deg,#c9a84c,#e8c96e)":"white",color:selectedClass===c?"#1a2d40":"#64748b",border:selectedClass===c?"none":"1px solid #e2e8f0"}}>
             {c}
           </button>
         ))}
@@ -1878,7 +1885,9 @@ function SubjectAssignmentPage({data,toast,reload}){
 
 function RateTeacherPage({student,data,toast,reload,selectedTerm}){
   const {staff,ratings}=data;
-  const teachers=staff.filter(s=>s.role==="teacher");
+  const classTeacherIds=Object.values(classAssignments(data,student.class));
+  const allTeachers=staff.filter(s=>s.role==="teacher");
+  const teachers=classTeacherIds.length?allTeachers.filter(t=>classTeacherIds.includes(t.id)):allTeachers;
   const [rv,setRv]=useState({}); const [rc,setRc]=useState({}); const [saving,setSaving]=useState(null);
   useEffect(()=>{
     const iv={};const ic={};
