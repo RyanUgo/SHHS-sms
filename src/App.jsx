@@ -159,9 +159,8 @@ function StudentPhoto({student,size=44,radius="50%"}){
 }
 
 // ─── CLASS SUBJECTS + TEACHER ASSIGNMENTS (stored in the database, table class_subjects) ───
-const lsSubjects=cls=>{try{const v=localStorage.getItem("shhs_custom_subjects_"+cls);return v?JSON.parse(v):null;}catch{return null;}};
-// subjects of a class: database first, then this device's old list, then the built-in defaults
-const classSubjectList=(data,cls)=>{ if(!cls) return []; const r=data?.classSubjects?.[cls]; if(r&&Array.isArray(r.subjects)) return r.subjects; return lsSubjects(cls)||CLASS_SUBJECTS[cls]||[]; };
+// subjects of a class: the saved list in the database, otherwise the built-in default list (old per-browser lists are no longer used)
+const classSubjectList=(data,cls)=>{ if(!cls) return []; const r=data?.classSubjects?.[cls]; if(r&&Array.isArray(r.subjects)) return r.subjects; return CLASS_SUBJECTS[cls]||[]; };
 // {subject: teacherId} for a class (falls back to the teachers' old subject lists until the class is saved once)
 const classAssignments=(data,cls)=>{
   const r=data?.classSubjects?.[cls]; if(r&&r.assignments&&typeof r.assignments==="object") return r.assignments;
