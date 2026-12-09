@@ -171,6 +171,46 @@ const classAssignments=(data,cls)=>{
 const canTeach=(data,user,cls,sub)=>user?.role==="admin"||classAssignments(data,cls)[sub]===user?.id;
 const teacherClasses=(data,user)=>user?.role==="admin"?ALL_CLASSES:ALL_CLASSES.filter(cls=>classSubjectList(data,cls).some(sub=>canTeach(data,user,cls,sub)));
 
+// ─── REPORT SETTINGS (table school_settings): class teachers, head of academics, signatures, issue dates ───
+const fmtLongDate=d=>d.toLocaleDateString("en-GB",{day:"2-digit",month:"long",year:"numeric"});
+// "2026-12-09" -> "09 December 2026"; empty -> today's date
+const reportDateText=(data,term)=>{
+  const v=data?.settings?.issue_dates?.[term?.id];
+  const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(v||"");
+  return m?fmtLongDate(new Date(Number(m[1]),Number(m[2])-1,Number(m[3]))):fmtLongDate(new Date());
+};
+const classTeacherFor=(data,cls)=>{
+  const ct=data?.settings?.class_teachers;
+  const un=(ct&&cls in ct)?ct[cls]:CLASS_FORM_TEACHERS[cls]; // a saved choice (even "none") wins over the old built-in default
+  return un?((data?.staff||[]).find(x=>x.username===un)||null):null;
+};
+const headOfAcademics=(data)=>{
+  const h=data?.settings?.head_of_academics||{};
+  const st=h.staff_username?(data?.staff||[]).find(x=>x.username===h.staff_username):null;
+  return {name:st?.name||h.name||"",signature:data?.settings?.signatures?.head||""};
+};
+const signatureFor=(data,username)=>username?(data?.settings?.signatures?.["staff:"+username]||""):"";
+// Signature picture: keep proportions (max 400x140) and make the white paper transparent
+function resizeSignature(file,maxW=400,maxH=140){
+  return new Promise((resolve,reject)=>{
+    if(!file||!file.type.startsWith("image/")) return reject(new Error("Please choose an image file (JPG or PNG)."));
+    const url=URL.createObjectURL(file); const img=new Image();
+    img.onload=()=>{
+      try{
+        const k=Math.min(maxW/img.width,maxH/img.height,1);
+        const w=Math.max(1,Math.round(img.width*k)),h=Math.max(1,Math.round(img.height*k));
+        const c=document.createElement("canvas"); c.width=w; c.height=h;
+        const ctx=c.getContext("2d"); ctx.drawImage(img,0,0,w,h);
+        const im=ctx.getImageData(0,0,w,h),d=im.data;
+        for(let i=0;i<d.length;i+=4){ const lo=Math.min(d[i],d[i+1],d[i+2]); if(lo>225) d[i+3]=0; else if(lo>170) d[i+3]=Math.round(d[i+3]*(225-lo)/55); }
+        ctx.putImageData(im,0,0); URL.revokeObjectURL(url); resolve(c.toDataURL("image/png"));
+      }catch(e){reject(e);}
+    };
+    img.onerror=()=>{URL.revokeObjectURL(url);reject(new Error("Could not read that image."));};
+    img.src=url;
+  });
+}
+
 function InfoRow({label,value}){
   return(<div style={{padding:"7px 0",borderBottom:"1px solid #f1f5f9",display:"flex",justifyContent:"space-between",gap:8}}><span style={{fontSize:12,color:"#64748b"}}>{label}</span><span style={{fontSize:13,color:"#1e293b",fontWeight:"500",textAlign:"right"}}>{value||"—"}</span></div>);
 }
@@ -210,7 +250,7 @@ export default function App(){
   const [user,setUser]=useState(null);
   const [page,setPage]=useState("dashboard");
   const [notify,setNotify]=useState(null);
-  const [data,setData]=useState({students:[],staff:[],terms:[],scores:[],attendance:[],assignments:[],codingScores:[],ratings:[],classSubjects:{},classSubjectsMissing:false});
+  const [data,setData]=useState({students:[],staff:[],terms:[],scores:[],attendance:[],assignments:[],codingScores:[],ratings:[],classSubjects:{},classSubjectsMissing:false,settings:{},settingsMissing:false});
   const [loading,setLoading]=useState(false);
   const toast=(msg,type="success")=>{setNotify({msg,type});setTimeout(()=>setNotify(null),3500);};
   const loadAll=useCallback(async()=>{
@@ -218,6 +258,9 @@ export default function App(){
     try{
       let csRows=[],csMissing=false;
       try{csRows=await db.select("class_subjects");}catch(e){csMissing=true;}
+      let stRows=[],stMissing=false;
+      try{stRows=await db.select("school_settings");}catch(e){stMissing=true;}
+      const settings={}; (stRows||[]).forEach(r=>{settings[r.key]=r.value;});
       const classSubjects={}; (csRows||[]).forEach(r=>{classSubjects[r.class]={subjects:r.subjects,assignments:r.assignments};});
       const [students,staff,terms,scores,attendance,assignments,codingScores,ratings]=await Promise.all([
         db.select("students","order=id"),db.select("staff","order=name"),db.select("terms","order=session,term"),
@@ -225,7 +268,7 @@ export default function App(){
         db.select("assignments","order=created_at.desc"),db.select("coding_scores","order=student_id,term_id"),
         db.select("teacher_ratings","order=created_at.desc"),
       ]);
-      setData({students,staff,terms,scores,attendance,assignments,codingScores,ratings,classSubjects,classSubjectsMissing:csMissing});
+      setData({students,staff,terms,scores,attendance,assignments,codingScores,ratings,classSubjects,classSubjectsMissing:csMissing,settings,settingsMissing:stMissing});
     }catch(e){toast("Failed to load: "+e.message,"error");}
     setLoading(false);
   },[]);
@@ -325,6 +368,7 @@ function MainLayout({user,page,setPage,data,activeTerm,toast,notify,reload,loadi
     {id:"staff",label:"Staff",icon:"M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8z"},
     {id:"ratings",label:"Teacher Ratings",icon:"M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z"},
     {id:"terms",label:"Terms",icon:"M8 6h13M8 12h13M8 18h13"},
+    {id:"reportsettings",label:"Report Settings",icon:"M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 004.6 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"},
     {id:"subjects",label:"Subject Assignment",icon:"M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"},
   ];
   const teacherNav=[
@@ -337,7 +381,7 @@ function MainLayout({user,page,setPage,data,activeTerm,toast,notify,reload,loadi
   ];
   const navItems=isAdmin?adminNav:teacherNav;
   const props={user,data,activeTerm,toast,isAdmin,reload};
-  const pageMap={dashboard:<Dashboard {...props}/>,students:<StudentsPage {...props}/>,scores:<ScoresPage {...props}/>,reports:<ReportsPage {...props}/>,attendance:<AttendancePage {...props}/>,elearning:<ELearningPage {...props}/>,performance:<PerformancePage {...props}/>,staff:isAdmin?<StaffPage {...props}/>:null,ratings:isAdmin?<RatingsPage {...props}/>:null,terms:isAdmin?<TermsPage {...props}/>:null,subjects:isAdmin?<SubjectAssignmentPage {...props}/>:null};
+  const pageMap={dashboard:<Dashboard {...props}/>,students:<StudentsPage {...props}/>,scores:<ScoresPage {...props}/>,reports:<ReportsPage {...props}/>,attendance:<AttendancePage {...props}/>,elearning:<ELearningPage {...props}/>,performance:<PerformancePage {...props}/>,staff:isAdmin?<StaffPage {...props}/>:null,ratings:isAdmin?<RatingsPage {...props}/>:null,terms:isAdmin?<TermsPage {...props}/>:null,subjects:isAdmin?<SubjectAssignmentPage {...props}/>:null,reportsettings:isAdmin?<ReportSettingsPage {...props}/>:null};
   return(
     <div style={{display:"flex",minHeight:"100vh",background:"#f0f4f8",fontFamily:"Trebuchet MS,sans-serif"}}>
       <div style={{width:sidebarOpen?240:64,background:"linear-gradient(180deg,#0f1923,#1a2d40)",transition:"width 0.3s",flexShrink:0,display:"flex",flexDirection:"column",position:"fixed",top:0,left:0,height:"100vh",zIndex:100,overflow:"hidden"}}>
@@ -799,8 +843,8 @@ function buildReport(data,selectedStudent,selectedTerm,reportType){
     const term=terms.find(t=>t.id===selectedTerm);
     const termScores=scores.filter(s=>s.term_id===selectedTerm&&s.student_id===selectedStudent);
     const gpa=calcGPA(termScores,reportType); const gpaExam=calcGPA(termScores,"exam"); const comment=getComment(Number(gpa));
-    const ftUsername=CLASS_FORM_TEACHERS[student.class];
-    const formTeacher=staff.find(s=>s.username===ftUsername)||staff.find(s=>s.role==="teacher"&&s.classes?.includes(student.class));
+    const formTeacher=classTeacherFor(data,termClass(student,term));
+    const hoa=headOfAcademics(data);
     const att=attendance.find(a=>a.term_id===selectedTerm&&a.student_id===selectedStudent)||{};
     const stuCls=termClass(student,term);const classStudentIds=students.filter(s=>termClass(s,term)===stuCls).map(s=>s.id);
     const classGPA=calcClassGPA(scores,classStudentIds,selectedTerm,reportType);
@@ -830,7 +874,7 @@ function buildReport(data,selectedStudent,selectedTerm,reportType){
       if(gpaN>=2.5){promotionStatus=(avgM!==null&&avgM<40&&avgE!==null&&avgE<40)?"TRIAL":"PROMOTED";}
       else{promotionStatus="NOT_PROMOTED";}
     }
-    return {student,term,scores:withPos,gpa,classGPA,comment,formTeacher,att,promotionStatus,codingScore,prevTermScores,reportType,staff,classAssign:classAssignments(data,termClass(student,term))};
+    return {student,term,scores:withPos,gpa,classGPA,comment,formTeacher,att,promotionStatus,codingScore,prevTermScores,reportType,staff,classAssign:classAssignments(data,termClass(student,term)),headName:hoa.name,headSignature:hoa.signature,formSignature:signatureFor(data,formTeacher?.username),issueDate:reportDateText(data,term)};
 }
 
 function ReportsPage({data}){
@@ -872,7 +916,7 @@ function ReportsPage({data}){
   );
 }
 
-function ReportCard({student,term,scores,gpa,classGPA,comment,formTeacher,att,promotionStatus,codingScore,prevTermScores,reportType,onBack,staff,classAssign}){
+function ReportCard({student,term,scores,gpa,classGPA,comment,formTeacher,att,promotionStatus,codingScore,prevTermScores,reportType,onBack,staff,classAssign,headName,headSignature,formSignature,issueDate}){
   const isCAT1=reportType==="cat1"; const isCAT2=reportType==="cat2"; const isFull=reportType==="exam";
   const isTerm3=term?.term===3;
   const gradeKey=[{g:"A+",r:"91-100",p:"5.0",d:"Distinction"},{g:"A",r:"80-90",p:"5.0",d:"Excellent"},{g:"B",r:"70-79",p:"4.0",d:"Very Good"},{g:"C",r:"60-69",p:"3.0",d:"Good"},{g:"D",r:"50-59",p:"2.0",d:"Average"},{g:"E",r:"40-49",p:"1.0",d:"Fair"},{g:"F",r:"0-39",p:"0.0",d:"Poor"}];
@@ -1037,11 +1081,11 @@ function ReportCard({student,term,scores,gpa,classGPA,comment,formTeacher,att,pr
               <div style={{display:"flex",alignItems:"flex-end",gap:12,marginTop:8}}>
                 <div style={{flex:1}}>
                   <div style={{fontSize:11,color:"#64748b",marginBottom:2}}>Signature:</div>
-                  <div style={{borderBottom:"1px solid #374151",height:28}}/>
+                  <div style={{borderBottom:"1px solid #374151",height:44,display:"flex",alignItems:"flex-end",justifyContent:"center"}}>{formSignature&&<img src={formSignature} alt="" style={{maxHeight:42,maxWidth:"100%",objectFit:"contain"}}/>}</div>
                 </div>
                 <div style={{flex:1}}>
                   <div style={{fontSize:11,color:"#64748b",marginBottom:2}}>Date:</div>
-                  <div style={{borderBottom:"1px solid #374151",height:28,fontSize:12,color:"#374151",paddingBottom:2}}>{new Date().toLocaleDateString("en-GB",{day:"2-digit",month:"long",year:"numeric"})}</div>
+                  <div style={{borderBottom:"1px solid #374151",height:44,fontSize:12,color:"#374151",paddingBottom:2,display:"flex",alignItems:"flex-end"}}>{issueDate}</div>
                 </div>
               </div>
             </div>
@@ -1049,7 +1093,7 @@ function ReportCard({student,term,scores,gpa,classGPA,comment,formTeacher,att,pr
             <div>
               <div style={{marginBottom:10}}>
                 <span style={{fontSize:12,fontWeight:"bold",color:"#374151"}}>Head of Academics Name: </span>
-                <span style={{fontSize:13,color:"#1e293b",borderBottom:"1px solid #94a3b8",paddingBottom:1,display:"inline-block",minWidth:140}}>{"___________________________"}</span>
+                <span style={{fontSize:13,color:"#1e293b",borderBottom:"1px solid #94a3b8",paddingBottom:1,display:"inline-block",minWidth:140}}>{headName||"___________________________"}</span>
               </div>
               <div style={{marginBottom:16}}>
                 <div style={{fontSize:12,fontWeight:"bold",color:"#374151",marginBottom:4}}>Comment:</div>
@@ -1058,11 +1102,11 @@ function ReportCard({student,term,scores,gpa,classGPA,comment,formTeacher,att,pr
               <div style={{display:"flex",alignItems:"flex-end",gap:12,marginTop:8}}>
                 <div style={{flex:1}}>
                   <div style={{fontSize:11,color:"#64748b",marginBottom:2}}>Signature:</div>
-                  <div style={{borderBottom:"1px solid #374151",height:28}}/>
+                  <div style={{borderBottom:"1px solid #374151",height:44,display:"flex",alignItems:"flex-end",justifyContent:"center"}}>{headSignature&&<img src={headSignature} alt="" style={{maxHeight:42,maxWidth:"100%",objectFit:"contain"}}/>}</div>
                 </div>
                 <div style={{flex:1}}>
                   <div style={{fontSize:11,color:"#64748b",marginBottom:2}}>Date:</div>
-                  <div style={{borderBottom:"1px solid #374151",height:28}}/>
+                  <div style={{borderBottom:"1px solid #374151",height:44,fontSize:12,color:"#374151",paddingBottom:2,display:"flex",alignItems:"flex-end"}}>{issueDate}</div>
                 </div>
               </div>
             </div>
@@ -1878,6 +1922,119 @@ create policy "Allow all" on class_subjects for all using (true) with check (tru
           <span style={{fontSize:13,color:"#dc2626"}}>{localSubjects.filter(s=>!assignments[s]).join(", ")}</span>
         </div>
       )}
+    </div>
+  );
+}
+
+function ReportSettingsPage({data,toast,reload}){
+  const {staff,terms}=data;
+  const settings=data.settings||{};
+  const teachers=staff.filter(s=>s.role==="teacher");
+  const [busy,setBusy]=useState("");
+  const [setupNeeded,setSetupNeeded]=useState(false);
+  const [headName,setHeadName]=useState("");
+  const [headStaff,setHeadStaff]=useState("");
+  useEffect(()=>{const h=settings.head_of_academics||{};setHeadName(h.name||"");setHeadStaff(h.staff_username||"");},[data.settings]);
+
+  const saveKey=async(key,value,okMsg)=>{
+    try{
+      await db.upsert("school_settings",{key,value,updated_at:new Date().toISOString()},"key");
+      await reload();setSetupNeeded(false);toast(okMsg||"Saved.");return true;
+    }catch(e){
+      if(/school_settings|relation|schema cache|PGRST/i.test(e.message)){setSetupNeeded(true);toast("One-time database setup needed. See the yellow box on this page.","error");}
+      else toast("Not saved: "+e.message,"error");
+      return false;
+    }
+  };
+  const uploadSig=async(key,file)=>{
+    if(!file) return;
+    setBusy(key);
+    try{const url=await resizeSignature(file);await saveKey("signatures",{...(settings.signatures||{}),[key]:url},"Signature saved.");}
+    catch(e){toast(e.message,"error");}
+    setBusy("");
+  };
+  const removeSig=async(key)=>{
+    if(!window.confirm("Remove this signature?")) return;
+    const m={...(settings.signatures||{})};delete m[key];
+    await saveKey("signatures",m,"Signature removed.");
+  };
+  const SigBox=({sigKey})=>{
+    const img=settings.signatures?.[sigKey];
+    return(<div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+      <div style={{width:150,height:52,border:"1px dashed #cbd5e1",borderRadius:8,background:"white",display:"flex",alignItems:"center",justifyContent:"center",overflow:"hidden"}}>
+        {img?<img src={img} alt="signature" style={{maxWidth:"100%",maxHeight:"100%",objectFit:"contain"}}/>:<span style={{fontSize:11,color:"#94a3b8"}}>No signature</span>}
+      </div>
+      <label style={{padding:"6px 12px",borderRadius:8,border:"1px solid #c9a84c",background:"#fffbeb",color:"#92400e",fontSize:12,cursor:busy===sigKey?"wait":"pointer"}}>{busy===sigKey?"Saving...":(img?"Replace":"Upload signature")}
+        <input type="file" accept="image/*" style={{display:"none"}} disabled={busy===sigKey} onChange={e=>{uploadSig(sigKey,e.target.files&&e.target.files[0]);e.target.value="";}}/>
+      </label>
+      {img&&<button onClick={()=>removeSig(sigKey)} style={{padding:"6px 10px",borderRadius:8,border:"1px solid #fca5a5",background:"#fef2f2",color:"#b91c1c",fontSize:12,cursor:"pointer"}}>Remove</button>}
+    </div>);
+  };
+  const currentTeacher=(cls)=>{const ct=settings.class_teachers;return (ct&&cls in ct)?ct[cls]:(CLASS_FORM_TEACHERS[cls]||"");};
+  const setClassTeacher=(cls,un)=>saveKey("class_teachers",{...(settings.class_teachers||{}),[cls]:un},"Class teacher for "+cls+" saved.");
+  const setIssueDate=(termId,v)=>{const m={...(settings.issue_dates||{})};if(v) m[termId]=v; else delete m[termId];return saveKey("issue_dates",m,v?"Issue date saved.":"Issue date cleared. Today's date will be used.");};
+  const saveHead=()=>saveKey("head_of_academics",{name:headStaff?"":headName.trim(),staff_username:headStaff},"Head of Academics saved.");
+  const cardTitle={margin:"0 0 4px",color:"#1e293b"};
+
+  return(
+    <div>
+      <div style={{marginBottom:16}}>
+        <h3 style={{margin:"0 0 4px",color:"#1e293b"}}>Report Card Settings</h3>
+        <p style={{margin:0,color:"#64748b",fontSize:13}}>Class teachers, Head of Academics, signatures and issue dates. Every choice saves as soon as you make it, and the report cards pick it up automatically.</p>
+      </div>
+      {(data.settingsMissing||setupNeeded)&&<div style={{background:"#fffbeb",border:"1px solid #f59e0b",borderRadius:10,padding:"12px 16px",marginBottom:14}}>
+        <div style={{fontWeight:"bold",color:"#92400e",fontSize:13,marginBottom:6}}>One-time setup: run this in Supabase (SQL Editor, then Run), then refresh this page. Without it, nothing on this page can be saved.</div>
+        <pre style={{margin:0,whiteSpace:"pre-wrap",fontSize:12,background:"white",border:"1px solid #fde68a",borderRadius:8,padding:10,userSelect:"all"}}>{`create table if not exists school_settings (
+  key text primary key,
+  value jsonb not null default '{}'::jsonb,
+  updated_at timestamptz default now()
+);
+alter table school_settings enable row level security;
+create policy "Allow all" on school_settings for all using (true) with check (true);`}</pre>
+      </div>}
+
+      <Card style={{marginBottom:16}}>
+        <h4 style={cardTitle}>Class Teachers</h4>
+        <p style={{margin:"0 0 12px",color:"#64748b",fontSize:12}}>The class teacher's name and signature appear on that class's report cards. A teacher's signature is uploaded once and is used for every class they look after.</p>
+        <div style={{display:"grid",gap:10}}>
+          {ALL_CLASSES.map(cls=>{const un=currentTeacher(cls);const t=teachers.find(x=>x.username===un);return(
+            <div key={cls} style={{display:"grid",gridTemplateColumns:"110px minmax(180px,260px) 1fr",gap:12,alignItems:"center",padding:"10px 0",borderTop:"1px solid #f1f5f9"}}>
+              <div style={{fontWeight:"bold",color:"#1e293b"}}>{cls}</div>
+              <select value={t?un:""} onChange={e=>setClassTeacher(cls,e.target.value)} style={{...selectStyle,width:"100%"}}>
+                <option value="">— Not assigned —</option>
+                {teachers.map(x=><option key={x.id} value={x.username}>{x.name}</option>)}
+              </select>
+              <div>{t?<SigBox sigKey={"staff:"+t.username}/>:<span style={{fontSize:12,color:"#94a3b8"}}>Choose a teacher to add a signature.</span>}</div>
+            </div>);})}
+        </div>
+      </Card>
+
+      <Card style={{marginBottom:16}}>
+        <h4 style={cardTitle}>Head of Academics</h4>
+        <p style={{margin:"0 0 12px",color:"#64748b",fontSize:12}}>Pick someone from the staff list, or choose "Type a name instead" if the person does not have a login.</p>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:12,alignItems:"end"}}>
+          <div><label style={labelStyle}>Staff member</label>
+            <select value={headStaff} onChange={e=>setHeadStaff(e.target.value)} style={{...selectStyle,width:"100%",marginTop:4}}>
+              <option value="">— Type a name instead —</option>
+              {staff.map(x=><option key={x.id} value={x.username}>{x.name} ({x.role})</option>)}
+            </select></div>
+          {!headStaff&&<Input label="Name (as it should print)" value={headName} onChange={setHeadName} placeholder="e.g. Mrs. A. B. Okafor"/>}
+          <div><GoldButton onClick={saveHead}>Save Head of Academics</GoldButton></div>
+        </div>
+        <div style={{marginTop:14}}><div style={{fontSize:12,color:"#64748b",marginBottom:6}}>Signature</div><SigBox sigKey="head"/></div>
+      </Card>
+
+      <Card>
+        <h4 style={cardTitle}>Report Issue Dates (optional)</h4>
+        <p style={{margin:"0 0 12px",color:"#64748b",fontSize:12}}>Set the date a term's report cards should carry. Leave it empty and the report card shows the day it is opened or printed.</p>
+        <div style={{display:"grid",gap:8}}>
+          {terms.map(t=>(<div key={t.id} style={{display:"flex",alignItems:"center",gap:12,flexWrap:"wrap",padding:"8px 0",borderTop:"1px solid #f1f5f9"}}>
+            <div style={{minWidth:200,fontWeight:"500",color:"#1e293b"}}>{t.label}{t.active&&<span style={{marginLeft:8,fontSize:11,color:"#065f46",background:"#d1fae5",padding:"2px 8px",borderRadius:12}}>Active</span>}</div>
+            <input type="date" value={settings.issue_dates?.[t.id]||""} onChange={e=>setIssueDate(t.id,e.target.value)} style={{padding:"8px 10px",border:"1px solid #e2e8f0",borderRadius:8,fontSize:13}}/>
+            {settings.issue_dates?.[t.id]?<button onClick={()=>setIssueDate(t.id,"")} style={{padding:"6px 12px",borderRadius:8,border:"1px solid #e2e8f0",background:"white",fontSize:12,cursor:"pointer"}}>Use today's date</button>:<span style={{fontSize:12,color:"#94a3b8"}}>Automatic (today's date)</span>}
+          </div>))}
+        </div>
+      </Card>
     </div>
   );
 }
