@@ -211,6 +211,16 @@ function resizeSignature(file,maxW=400,maxH=140){
   });
 }
 
+// Small credit line at the bottom of every page (hidden when printing)
+function SiteFooter({dark,fixed}){
+  const base={textAlign:"center",padding:"14px 10px",fontSize:12,color:dark?"rgba(255,255,255,0.6)":"#94a3b8",letterSpacing:0.3};
+  const pos=fixed?{position:"fixed",left:0,right:0,bottom:0,padding:"10px"}:{};
+  return(<div className="site-footer" style={{...base,...pos}}>
+    <style>{"@media print{.site-footer{display:none !important}}"}</style>
+    Designed by <b style={{color:dark?"#c9a84c":"#64748b"}}>CRU</b>
+  </div>);
+}
+
 function InfoRow({label,value}){
   return(<div style={{padding:"7px 0",borderBottom:"1px solid #f1f5f9",display:"flex",justifyContent:"space-between",gap:8}}><span style={{fontSize:12,color:"#64748b"}}>{label}</span><span style={{fontSize:13,color:"#1e293b",fontWeight:"500",textAlign:"right"}}>{value||"—"}</span></div>);
 }
@@ -355,6 +365,7 @@ function LoginPage({onLogin}){
           </div>
         </div>
       </div>
+      <SiteFooter dark fixed/>
     </div>
   );
 }
@@ -426,6 +437,7 @@ function MainLayout({user,page,setPage,data,activeTerm,toast,notify,reload,loadi
           </div>
         </header>
         <main style={{flex:1,padding:20,overflowY:"auto"}}>{loading?<Spinner/>:(pageMap[page]||<Dashboard {...props}/>)}</main>
+        <SiteFooter/>
       </div>
       {notify&&<div style={{position:"fixed",bottom:24,right:24,background:notify.type==="success"?"#065f46":"#7f1d1d",color:"white",padding:"12px 20px",borderRadius:10,fontSize:14,zIndex:9999}}>{notify.msg}</div>}
     </div>
@@ -1707,6 +1719,7 @@ function StudentPortal({user,data,activeTerm,onLogout,toast,notify,reload}){
         {navItems.map(item=>(<button key={item.id} onClick={()=>setPage(item.id)} style={{padding:"11px 18px",border:"none",background:"transparent",cursor:"pointer",color:page===item.id?"#6366f1":"#64748b",borderBottom:page===item.id?"2px solid #6366f1":"2px solid transparent",fontWeight:page===item.id?"bold":"normal",fontSize:13,whiteSpace:"nowrap",display:"flex",alignItems:"center",gap:6}}><span>{item.icon}</span>{item.label}</button>))}
       </div>
       <div style={{maxWidth:1000,margin:"0 auto",padding:18}}>{renderPage()}</div>
+      <SiteFooter/>
       {notify&&<div style={{position:"fixed",bottom:24,right:24,background:"#065f46",color:"white",padding:"12px 20px",borderRadius:10,fontSize:14,zIndex:9999}}>{notify.msg}</div>}
     </div>
   );
