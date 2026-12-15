@@ -268,7 +268,14 @@ export default function App(){
         db.select("assignments","order=created_at.desc"),db.select("coding_scores","order=student_id,term_id"),
         db.select("teacher_ratings","order=created_at.desc"),
       ]);
-      setData({students,staff,terms,scores,attendance,assignments,codingScores,ratings,classSubjects,classSubjectsMissing:csMissing,settings,settingsMissing:stMissing});
+      // Only keep score rows whose subject is on the student's class list. Rows saved under old or misspelled
+      // names (e.g. "Digital Technology") stay in the database but no longer appear on reports, GPAs or charts.
+      const subjData={classSubjects}; const listCache={}; const stuClass={}; students.forEach(x=>{stuClass[x.id]=x.class;});
+      const listFor=c=>listCache[c]||(listCache[c]=new Set(classSubjectList(subjData,c)));
+      const mergedSS1=new Set(classSubjectList(subjData,"SS1")); // Term-1 scores of SS1 students split into Science/Art
+      const okScore=r=>{const c=stuClass[r.student_id]; if(c===undefined) return false; return listFor(c).has(r.subject)||(/^SS1 /.test(c)&&mergedSS1.has(r.subject));};
+      const keptScores=scores.filter(okScore);
+      setData({students,staff,terms,scores:keptScores,hiddenScores:scores.length-keptScores.length,attendance,assignments,codingScores,ratings,classSubjects,classSubjectsMissing:csMissing,settings,settingsMissing:stMissing});
     }catch(e){toast("Failed to load: "+e.message,"error");}
     setLoading(false);
   },[]);
@@ -877,7 +884,7 @@ function buildReport(data,selectedStudent,selectedTerm,reportType){
     return {student,term,scores:withPos,gpa,classGPA,comment,formTeacher,att,promotionStatus,codingScore,prevTermScores,reportType,staff,classAssign:classAssignments(data,termClass(student,term)),headName:hoa.name,headSignature:hoa.signature,formSignature:signatureFor(data,formTeacher?.username),issueDate:reportDateText(data,term)};
 }
 
-function ReportsPage({data}){
+function ReportsPage({data,isAdmin}){
   const {students,scores,terms,staff,attendance,codingScores}=data;
   const [selectedTerm,setSelectedTerm]=useState(terms.find(t=>t.active)?.id||"");
   const [selectedClass,setSelectedClass]=useState(""); const [selectedStudent,setSelectedStudent]=useState("");
@@ -887,6 +894,7 @@ function ReportsPage({data}){
   if(report) return <ReportCard {...report} onBack={()=>setReport(null)}/>;
   return(
     <div>
+      {isAdmin&&data.hiddenScores>0&&<div style={{background:"#fffbeb",border:"1px solid #f59e0b",borderRadius:10,padding:"10px 14px",marginBottom:14,fontSize:13,color:"#92400e"}}>{data.hiddenScores} saved score row(s) are hidden from reports because their subject name is not on the class's subject list (for example an old or misspelled name). They are still in the database and nothing was deleted.</div>}
       <Card style={{marginBottom:14}}>
         <h4 style={{margin:"0 0 14px"}}>Generate Report Card</h4>
         <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:12}}>
