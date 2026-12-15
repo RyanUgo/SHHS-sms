@@ -260,7 +260,7 @@ export default function App(){
   const [user,setUser]=useState(null);
   const [page,setPage]=useState("dashboard");
   const [notify,setNotify]=useState(null);
-  const [data,setData]=useState({students:[],staff:[],terms:[],scores:[],attendance:[],assignments:[],codingScores:[],ratings:[],classSubjects:{},classSubjectsMissing:false,settings:{},settingsMissing:false});
+  const [data,setData]=useState({students:[],staff:[],terms:[],scores:[],attendance:[],assignments:[],codingScores:[],ratings:[],visibleScores:[],classSubjects:{},classSubjectsMissing:false,settings:{},settingsMissing:false});
   const [loading,setLoading]=useState(false);
   const toast=(msg,type="success")=>{setNotify({msg,type});setTimeout(()=>setNotify(null),3500);};
   const loadAll=useCallback(async()=>{
@@ -285,7 +285,11 @@ export default function App(){
       const mergedSS1=new Set(classSubjectList(subjData,"SS1")); // Term-1 scores of SS1 students split into Science/Art
       const okScore=r=>{const c=stuClass[r.student_id]; if(c===undefined) return false; return listFor(c).has(r.subject)||(/^SS1 /.test(c)&&mergedSS1.has(r.subject));};
       const keptScores=scores.filter(okScore);
-      setData({students,staff,terms,scores:keptScores,hiddenScores:scores.length-keptScores.length,attendance,assignments,codingScores,ratings,classSubjects,classSubjectsMissing:csMissing,settings,settingsMissing:stMissing});
+      // Subjects the admin has switched off for a term + class (Report Settings > Subjects on Results)
+      const termById={}; terms.forEach(t=>{termById[t.id]=t;}); const studentById={}; students.forEach(x=>{studentById[x.id]=x;});
+      const hiddenMap=settings.hidden_subjects||{};
+      const visibleScores=keptScores.filter(r=>{const st=studentById[r.student_id]; if(!st) return false; const h=hiddenMap[r.term_id+"|"+termClass(st,termById[r.term_id])]; return !(h&&h.includes(r.subject));});
+      setData({students,staff,terms,scores:keptScores,visibleScores,hiddenScores:scores.length-keptScores.length,attendance,assignments,codingScores,ratings,classSubjects,classSubjectsMissing:csMissing,settings,settingsMissing:stMissing});
     }catch(e){toast("Failed to load: "+e.message,"error");}
     setLoading(false);
   },[]);
@@ -857,7 +861,7 @@ function ScoresPage({user,data,activeTerm,toast,isAdmin,reload}){
 
 
 function buildReport(data,selectedStudent,selectedTerm,reportType){
-  const {students,scores,terms,staff,attendance,codingScores}=data;
+  const {students,terms,staff,attendance,codingScores}=data; const scores=data.visibleScores;
     const student=students.find(s=>s.id===selectedStudent); if(!student) return null;
     const term=terms.find(t=>t.id===selectedTerm);
     const termScores=scores.filter(s=>s.term_id===selectedTerm&&s.student_id===selectedStudent);
@@ -897,7 +901,7 @@ function buildReport(data,selectedStudent,selectedTerm,reportType){
 }
 
 function ReportsPage({data,isAdmin}){
-  const {students,scores,terms,staff,attendance,codingScores}=data;
+  const {students,terms,staff,attendance,codingScores}=data; const scores=data.visibleScores;
   const [selectedTerm,setSelectedTerm]=useState(terms.find(t=>t.active)?.id||"");
   const [selectedClass,setSelectedClass]=useState(""); const [selectedStudent,setSelectedStudent]=useState("");
   const [reportType,setReportType]=useState("exam"); const [report,setReport]=useState(null);
@@ -1243,7 +1247,7 @@ function ELearningPage({user,data,toast,isAdmin,reload}){
 }
 
 function PerformancePage({user,data,isAdmin}){
-  const {students,scores,terms}=data;
+  const {students,terms}=data; const scores=data.visibleScores;
   const [selectedTerm,setSelectedTerm]=useState(data.terms.find(t=>t.active)?.id||"");
   const [selectedClass,setSelectedClass]=useState("");
   const allowedClasses=isAdmin?ALL_CLASSES:teacherClasses(data,user);
@@ -1591,7 +1595,7 @@ function ParentPortal({user,data,onLogout,notify}){
 }
 
 function StudentPortal({user,data,activeTerm,onLogout,toast,notify,reload}){
-  const {students,scores,terms,attendance,assignments,staff,ratings,codingScores}=data;
+  const {students,terms,attendance,assignments,staff,ratings,codingScores}=data; const scores=data.visibleScores;
   const [page,setPage]=useState("dashboard");
   const [selectedTerm,setSelectedTerm]=useState(activeTerm?.id||"");
   const [resultType,setResultType]=useState("cat1");
@@ -1955,6 +1959,8 @@ function ReportSettingsPage({data,toast,reload}){
   const [setupNeeded,setSetupNeeded]=useState(false);
   const [headName,setHeadName]=useState("");
   const [headStaff,setHeadStaff]=useState("");
+  const [subjTerm,setSubjTerm]=useState((terms.find(t=>t.active)||terms[0]||{}).id||"");
+  const [subjClass,setSubjClass]=useState("JSS1");
   useEffect(()=>{const h=settings.head_of_academics||{};setHeadName(h.name||"");setHeadStaff(h.staff_username||"");},[data.settings]);
 
   const saveKey=async(key,value,okMsg)=>{
@@ -1996,6 +2002,14 @@ function ReportSettingsPage({data,toast,reload}){
   const setIssueDate=(termId,v)=>{const m={...(settings.issue_dates||{})};if(v) m[termId]=v; else delete m[termId];return saveKey("issue_dates",m,v?"Issue date saved.":"Issue date cleared. Today's date will be used.");};
   const saveHead=()=>saveKey("head_of_academics",{name:headStaff?"":headName.trim(),staff_username:headStaff},"Head of Academics saved.");
   const cardTitle={margin:"0 0 4px",color:"#1e293b"};
+  // Subjects on Results: which subjects of a class show on its report cards for a term
+  const subjKey=subjTerm+"|"+subjClass;
+  const subjTermObj=terms.find(t=>t.id===subjTerm);
+  const subjList=classSubjectList(data,subjClass);
+  const hiddenNow=(settings.hidden_subjects?.[subjKey])||[];
+  const scoreCount={}; data.students.filter(x=>termClass(x,subjTermObj)===subjClass).forEach(x=>{(data.scores||[]).forEach(r=>{if(r.student_id===x.id&&r.term_id===subjTerm) scoreCount[r.subject]=(scoreCount[r.subject]||0)+1;});});
+  const saveHidden=(list,msg)=>{const m={...(settings.hidden_subjects||{})};if(list.length) m[subjKey]=list; else delete m[subjKey];return saveKey("hidden_subjects",m,msg||"Saved.");};
+  const toggleSubject=(sub)=>saveHidden(hiddenNow.includes(sub)?hiddenNow.filter(x=>x!==sub):[...hiddenNow,sub],hiddenNow.includes(sub)?sub+" will show on results.":sub+" is hidden from results.");
 
   return(
     <div>
@@ -2043,6 +2057,27 @@ create policy "Allow all" on school_settings for all using (true) with check (tr
           <div><GoldButton onClick={saveHead}>Save Head of Academics</GoldButton></div>
         </div>
         <div style={{marginTop:14}}><div style={{fontSize:12,color:"#64748b",marginBottom:6}}>Signature</div><SigBox sigKey="head"/></div>
+      </Card>
+
+      <Card style={{marginBottom:16}}>
+        <h4 style={cardTitle}>Subjects on Results</h4>
+        <p style={{margin:"0 0 12px",color:"#64748b",fontSize:12}}>Tick the subjects that should appear on the results of a class for a term. An unticked subject is left out of the report card, the Student GPA and Class GPA, positions and class averages, for students, parents and the admin report view. Nothing is deleted, and you can tick it again at any time. Enter Scores is not affected.</p>
+        <div style={{display:"flex",gap:12,flexWrap:"wrap",alignItems:"end",marginBottom:12}}>
+          <div><label style={labelStyle}>Term</label><select value={subjTerm} onChange={e=>setSubjTerm(e.target.value)} style={{...selectStyle,display:"block",marginTop:4}}>{terms.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}</select></div>
+          <div><label style={labelStyle}>Class</label><select value={subjClass} onChange={e=>setSubjClass(e.target.value)} style={{...selectStyle,display:"block",marginTop:4}}>{ALL_CLASSES.map(c=><option key={c} value={c}>{c}</option>)}</select></div>
+          <button onClick={()=>saveHidden([],"All subjects will show.")} disabled={!hiddenNow.length} style={{padding:"8px 14px",borderRadius:8,border:"1px solid #e2e8f0",background:"white",cursor:hiddenNow.length?"pointer":"default",fontSize:12,color:"#475569"}}>Show all</button>
+          <button onClick={()=>saveHidden([...subjList],"All subjects are hidden.")} style={{padding:"8px 14px",borderRadius:8,border:"1px solid #e2e8f0",background:"white",cursor:"pointer",fontSize:12,color:"#475569"}}>Hide all</button>
+        </div>
+        {subjList.length===0?<p style={{color:"#94a3b8",fontSize:13}}>This class has no subjects yet.</p>:
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(260px,1fr))",gap:8}}>
+          {subjList.map(sub=>{const on=!hiddenNow.includes(sub);return(
+            <label key={sub} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 12px",border:"1px solid "+(on?"#bbf7d0":"#e2e8f0"),background:on?"#f0fdf4":"#f8fafc",borderRadius:8,cursor:"pointer",fontSize:13}}>
+              <input type="checkbox" checked={on} onChange={()=>toggleSubject(sub)}/>
+              <span style={{flex:1,color:on?"#14532d":"#94a3b8",textDecoration:on?"none":"line-through"}}>{sub}</span>
+              <span style={{fontSize:11,color:"#64748b"}}>{scoreCount[sub]?scoreCount[sub]+" scores":"no scores"}</span>
+            </label>);})}
+        </div>}
+        {hiddenNow.length>0&&<p style={{margin:"10px 0 0",fontSize:12,color:"#92400e"}}>{hiddenNow.length} subject(s) hidden for {subjClass}, {subjTermObj?.label}.</p>}
       </Card>
 
       <Card>
